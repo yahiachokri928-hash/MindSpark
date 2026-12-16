@@ -10,7 +10,7 @@ kcadm=/opt/keycloak/bin/kcadm.sh
   --user "$KC_BOOTSTRAP_ADMIN_USERNAME" \
   --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"
 
-client_id=$("$kcadm" get clients -r mindspark -q clientId=frontend --fields id --format csv | tail -n 1 | tr -d '\r')
+client_id=$("$kcadm" get clients -r mindspark -q clientId=frontend --fields id --format csv | tail -n 1 | tr -d '"\r')
 if [ -z "$client_id" ]; then
   echo "Keycloak frontend client was not found" >&2
   exit 1
