@@ -154,7 +154,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Create production environment file
-        shell: pwsh
+        shell: powershell
         env:
           PROD_ENV: ${{ secrets.PROD_ENV }}
         run: |
@@ -168,7 +168,7 @@ jobs:
           )
 
       - name: Log in to GitHub Container Registry
-        shell: pwsh
+        shell: powershell
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -178,7 +178,7 @@ jobs:
           }
 
       - name: Deploy and publish temporary HTTPS URL
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $composeFile = 'docker-compose.prod.yml'
@@ -279,7 +279,7 @@ jobs:
 
       - name: Remove deployment credentials
         if: always()
-        shell: pwsh
+        shell: powershell
         run: |
           Remove-Item '.env' -Force -ErrorAction SilentlyContinue
           docker logout ghcr.io *> $null
