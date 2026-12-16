@@ -277,6 +277,15 @@ jobs:
               [System.Text.UTF8Encoding]::new($false)
             )
 
+            $clientSyncScript = Join-Path $PWD 'scripts/update-keycloak-frontend-client.sh'
+            $clientSyncContent = [System.IO.File]::ReadAllText($clientSyncScript)
+            $clientSyncContent = $clientSyncContent.Replace("`r`n", "`n").Replace("`r", "`n")
+            [System.IO.File]::WriteAllText(
+              $clientSyncScript,
+              $clientSyncContent,
+              [System.Text.UTF8Encoding]::new($false)
+            )
+
             try {
               Invoke-Compose -ComposeArgs @('up', '-d')
             }
