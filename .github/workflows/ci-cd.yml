@@ -153,6 +153,37 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Verify Docker is available to the runner
+        shell: powershell -ExecutionPolicy Bypass -File {0}
+        run: |
+          $dockerCommand = Get-Command docker -ErrorAction SilentlyContinue
+          if ($dockerCommand) {
+            $dockerPath = $dockerCommand.Source
+          }
+          else {
+            $programFilesRoot = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+            $candidates = @(
+              (Join-Path $programFilesRoot 'Docker\Docker\resources\bin\docker.exe'),
+              (Join-Path $env:ProgramData 'DockerDesktop\version-bin\docker.exe')
+            )
+            $dockerPath = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (-not $dockerPath) {
+              throw 'Docker CLI is not installed or not on PATH. Install Docker Desktop on the runner, start its Linux container engine, and restart the runner service.'
+            }
+            $dockerDirectory = Split-Path -Parent $dockerPath
+            $env:PATH = "$dockerDirectory;$env:PATH"
+            [System.IO.File]::AppendAllText(
+              $env:GITHUB_PATH,
+              $dockerDirectory + [System.Environment]::NewLine,
+              [System.Text.UTF8Encoding]::new($false)
+            )
+          }
+
+          & $dockerPath info *> $null
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Docker CLI was found, but the Docker engine is unavailable to the runner account. Start Docker Desktop and ensure the runner account can access its engine.'
+          }
+
       - name: Create production environment file
         shell: powershell -ExecutionPolicy Bypass -File {0}
         env:
@@ -282,4 +313,6 @@ jobs:
         shell: powershell -ExecutionPolicy Bypass -File {0}
         run: |
           Remove-Item '.env' -Force -ErrorAction SilentlyContinue
-          docker logout ghcr.io *> $null
+          if (Get-Command docker -ErrorAction SilentlyContinue) {
+            docker logout ghcr.io *> $null
+          }
