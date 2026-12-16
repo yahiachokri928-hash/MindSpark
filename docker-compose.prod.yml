@@ -125,12 +125,6 @@ services:
     volumes:
       - keycloak_import:/opt/keycloak/data/import:ro
       - ./scripts/update-keycloak-frontend-client.sh:/tmp/update-keycloak-frontend-client.sh:ro
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health/ready || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 60s
     depends_on:
       keycloak-db:
         condition: service_healthy
@@ -138,6 +132,22 @@ services:
         condition: service_completed_successfully
     networks:
       - frontend_net
+      - auth_net
+
+  keycloak-ready:
+    image: curlimages/curl:8.12.1
+    restart: unless-stopped
+    command: ["sh", "-c", "while true; do sleep 3600; done"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://keycloak:9000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    depends_on:
+      keycloak:
+        condition: service_started
+    networks:
       - auth_net
 
   discovery-server:
@@ -213,7 +223,7 @@ services:
         condition: service_healthy
       config-server:
         condition: service_healthy
-      keycloak:
+      keycloak-ready:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -306,7 +316,7 @@ services:
         condition: service_healthy
       config-server:
         condition: service_healthy
-      keycloak:
+      keycloak-ready:
         condition: service_healthy
     networks:
       - backend_net
@@ -353,7 +363,7 @@ services:
         condition: service_healthy
       config-server:
         condition: service_healthy
-      keycloak:
+      keycloak-ready:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -393,7 +403,7 @@ services:
         condition: service_healthy
       config-server:
         condition: service_healthy
-      keycloak:
+      keycloak-ready:
         condition: service_healthy
       backend:
         condition: service_healthy
@@ -431,7 +441,7 @@ services:
         condition: service_healthy
       config-server:
         condition: service_healthy
-      keycloak:
+      keycloak-ready:
         condition: service_healthy
       backend:
         condition: service_healthy
