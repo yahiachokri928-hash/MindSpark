@@ -139,7 +139,7 @@ services:
     restart: unless-stopped
     command: ["sh", "-c", "while true; do sleep 3600; done"]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://keycloak:9000/health/ready"]
+      test: ["CMD", "curl", "-fsS", "http://keycloak:9000/auth/health/ready"]
       interval: 10s
       timeout: 5s
       retries: 12

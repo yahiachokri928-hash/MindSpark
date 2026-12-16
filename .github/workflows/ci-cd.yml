@@ -291,7 +291,7 @@ jobs:
 
             $keycloakReady = $false
             for ($attempt = 0; $attempt -lt 60 -and -not $keycloakReady; $attempt++) {
-              & docker compose -f $composeFile --profile quick-tunnel exec -T keycloak-ready curl -fsS http://keycloak:9000/health/ready *> $null
+              & docker compose -f $composeFile --profile quick-tunnel exec -T keycloak-ready curl -fsS http://keycloak:9000/auth/health/ready *> $null
               $keycloakReady = $LASTEXITCODE -eq 0
               if (-not $keycloakReady) {
                 Start-Sleep -Seconds 5
