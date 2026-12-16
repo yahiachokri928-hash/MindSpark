@@ -10,6 +10,10 @@ spring:
     import: optional:configserver:${CONFIG_SERVER_URL:http://config-server:8888}
   cloud:
     gateway:
+      discovery:
+        locator:
+          enabled: true
+          lower-case-service-id: true
       globalcors:
         add-to-simple-url-handler-mapping: true
         corsConfigurations:

@@ -1,0 +1,582 @@
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mindspark
+      POSTGRES_USER: ${APP_DB_USER:-mindspark}
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}
+    volumes:
+      - app_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend_net
+
+  ai-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AI_DB_NAME:-ai_db}
+      POSTGRES_USER: ${AI_DB_USER:-ai_user}
+      POSTGRES_PASSWORD: ${AI_DB_PASSWORD:?Set AI_DB_PASSWORD in .env}
+    volumes:
+      - ai_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend_net
+
+  subscription-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SUBSCRIPTION_DB_NAME:-subscription_db}
+      POSTGRES_USER: ${SUBSCRIPTION_DB_USER:-subscription_user}
+      POSTGRES_PASSWORD: ${SUBSCRIPTION_DB_PASSWORD:?Set SUBSCRIPTION_DB_PASSWORD in .env}
+    volumes:
+      - subscription_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend_net
+
+  session-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SESSION_DB_NAME:-session_db}
+      POSTGRES_USER: ${SESSION_DB_USER:-session_user}
+      POSTGRES_PASSWORD: ${SESSION_DB_PASSWORD:?Set SESSION_DB_PASSWORD in .env}
+    volumes:
+      - session_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend_net
+
+  keycloak-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: ${KEYCLOAK_DB_USER:-keycloak}
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?Set KEYCLOAK_DB_PASSWORD in .env}
+    volumes:
+      - keycloak_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - auth_net
+
+  keycloak-realm-import:
+    image: alpine:3.21
+    restart: "no"
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://localhost}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        sed \
+          -e "s|http://localhost:4200|$${PUBLIC_ORIGIN}|g" \
+          -e "s|http://192.168.0.134:4200|$${PUBLIC_ORIGIN}|g" \
+          /source/mindspark-realm.json > /generated/mindspark-realm.json
+    volumes:
+      - ./infra/auth/import/mindspark-realm.json:/source/mindspark-realm.json:ro
+      - keycloak_import:/generated
+    networks:
+      - auth_net
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.0
+    restart: unless-stopped
+    command: ["start", "--http-enabled=true", "--import-realm"]
+    ports:
+      - "${KEYCLOAK_BIND_IP:-127.0.0.1}:${KEYCLOAK_PORT:-8180}:8080"
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
+      KC_DB_USERNAME: ${KEYCLOAK_DB_USER:-keycloak}
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?Set KEYCLOAK_DB_PASSWORD in .env}
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HOSTNAME: ${PUBLIC_ORIGIN:-https://localhost}/auth
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}
+    volumes:
+      - keycloak_import:/opt/keycloak/data/import:ro
+      - ./scripts/update-keycloak-frontend-client.sh:/tmp/update-keycloak-frontend-client.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    depends_on:
+      keycloak-db:
+        condition: service_healthy
+      keycloak-realm-import:
+        condition: service_completed_successfully
+    networks:
+      - frontend_net
+      - auth_net
+
+  discovery-server:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-discovery-server:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 8761
+      EUREKA_HOSTNAME: discovery-server
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8761/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - backend_net
+
+  config-server:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-config-server:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 8888
+      SPRING_PROFILES_ACTIVE: native
+      CONFIG_REPO_PATH: file:/config-repo
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+    volumes:
+      - ./config-repo:/config-repo:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8888/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+    networks:
+      - backend_net
+
+  backend:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 8082
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: backend
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/mindspark
+      SPRING_DATASOURCE_USERNAME: ${APP_DB_USER:-mindspark}
+      SPRING_DATASOURCE_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}
+      KEYCLOAK_ISSUER_URI: ${PUBLIC_ORIGIN:-https://localhost}/auth/realms/mindspark
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/auth/realms/mindspark/protocol/openid-connect/certs
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:-https://localhost}
+      SUBSCRIPTION_SERVICE_URL: http://subscription-service:8083
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:?Set INTERNAL_SERVICE_SECRET in .env}
+      KAFKA_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    depends_on:
+      db:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - auth_net
+
+  api-gateway:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-api-gateway:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 8080
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: api-gateway
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks:
+      - frontend_net
+      - backend_net
+
+  frontend:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-frontend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-80}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    networks:
+      - frontend_net
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    profiles:
+      - quick-tunnel
+    command: tunnel --no-autoupdate --url http://frontend:80
+    networks:
+      - frontend_net
+
+  ai-service:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-ai-service:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 8081
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: ai-service
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+      SPRING_DATASOURCE_URL: jdbc:postgresql://ai-db:5432/${AI_DB_NAME:-ai_db}
+      SPRING_DATASOURCE_USERNAME: ${AI_DB_USER:-ai_user}
+      SPRING_DATASOURCE_PASSWORD: ${AI_DB_PASSWORD:?Set AI_DB_PASSWORD in .env}
+      KEYCLOAK_ISSUER_URI: ${PUBLIC_ORIGIN:-https://localhost}/auth/realms/mindspark
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/auth/realms/mindspark/protocol/openid-connect/certs
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:-https://localhost}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    depends_on:
+      ai-db:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - auth_net
+
+  subscription-service:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-subscription-service:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 8083
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: subscription-service
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+      SPRING_DATASOURCE_URL: jdbc:postgresql://subscription-db:5432/${SUBSCRIPTION_DB_NAME:-subscription_db}
+      SPRING_DATASOURCE_USERNAME: ${SUBSCRIPTION_DB_USER:-subscription_user}
+      SPRING_DATASOURCE_PASSWORD: ${SUBSCRIPTION_DB_PASSWORD:?Set SUBSCRIPTION_DB_PASSWORD in .env}
+      KEYCLOAK_ISSUER_URI: ${PUBLIC_ORIGIN:-https://localhost}/auth/realms/mindspark
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/auth/realms/mindspark/protocol/openid-connect/certs
+      KEYCLOAK_ADMIN_BASE_URL: http://keycloak:8080/auth
+      KEYCLOAK_ADMIN_REALM: ${KEYCLOAK_ADMIN_REALM:-mindspark}
+      KEYCLOAK_ADMIN_CLIENT_ID: ${KEYCLOAK_ADMIN_CLIENT_ID:-}
+      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:-}
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:-https://localhost}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:?Set INTERNAL_SERVICE_SECRET in .env}
+      POLAR_API_BASE_URL: ${POLAR_API_BASE_URL:-https://sandbox-api.polar.sh}
+      POLAR_ACCESS_TOKEN: ${POLAR_ACCESS_TOKEN:-}
+      POLAR_PRODUCT_ID_PREMIUM: ${POLAR_PRODUCT_ID_PREMIUM:-}
+      POLAR_PRODUCT_ID_TEAM: ${POLAR_PRODUCT_ID_TEAM:-}
+      KAFKA_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8083/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    depends_on:
+      subscription-db:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - auth_net
+
+  session-service:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-session-service:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 8084
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: session-service
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+      SPRING_DATASOURCE_URL: jdbc:postgresql://session-db:5432/${SESSION_DB_NAME:-session_db}
+      SPRING_DATASOURCE_USERNAME: ${SESSION_DB_USER:-session_user}
+      SPRING_DATASOURCE_PASSWORD: ${SESSION_DB_PASSWORD:?Set SESSION_DB_PASSWORD in .env}
+      KEYCLOAK_ISSUER_URI: ${PUBLIC_ORIGIN:-https://localhost}/auth/realms/mindspark
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/auth/realms/mindspark/protocol/openid-connect/certs
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:-https://localhost}
+      BACKEND_SERVICE_URL: http://backend:8082
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:?Set INTERNAL_SERVICE_SECRET in .env}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8084/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    depends_on:
+      session-db:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - auth_net
+
+  media-service:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-media-service:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    volumes:
+      - media_uploads:/data/media
+    environment:
+      SERVER_PORT: 8085
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: media-service
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+      BACKEND_SERVICE_URL: http://backend:8082
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:?Set INTERNAL_SERVICE_SECRET in .env}
+      KEYCLOAK_ISSUER_URI: ${PUBLIC_ORIGIN:-https://localhost}/auth/realms/mindspark
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/auth/realms/mindspark/protocol/openid-connect/certs
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:-https://localhost}
+      MEDIA_STORAGE_DIR: /data/media
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8085/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - auth_net
+
+  kafka:
+    image: apache/kafka:3.9.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_HEAP_OPTS: "-Xmx256m -Xms128m"
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - kafka_data:/tmp/kraft-combined-logs
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 25s
+    networks:
+      - backend_net
+
+  notification-service:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/yahiachokri928-hash/mindspark}-notification-service:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    volumes:
+      - notification_data:/data
+    environment:
+      PORT: 8086
+      NOTIFICATION_DB_PATH: /data/notifications.db
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      EUREKA_INSTANCE_HOSTNAME: notification-service
+      EUREKA_INSTANCE_IP: notification-service
+      EUREKA_URL: http://discovery-server:8761/eureka
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/auth/realms/mindspark/protocol/openid-connect/certs
+      KEYCLOAK_ISSUER_URI: ${PUBLIC_ORIGIN:-https://localhost}/auth/realms/mindspark
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:-https://localhost}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8086/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    depends_on:
+      kafka:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - auth_net
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./infra/observability/tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3200/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - backend_net
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=24h
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./infra/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend_net
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      tempo:
+        condition: service_healthy
+    networks:
+      - backend_net
+
+volumes:
+  app_db_data:
+  ai_db_data:
+  subscription_db_data:
+  session_db_data:
+  keycloak_db_data:
+  keycloak_import:
+  media_uploads:
+  kafka_data:
+  notification_data:
+  tempo_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  frontend_net:
+  backend_net:
+  auth_net:

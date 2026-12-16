@@ -3,7 +3,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import swaggerUi from 'swagger-ui-express';
 import { openApiSpec } from './docs/openapi.js';
-import { createNotificationRoutes } from './routes/notificationRoutes.js';
+import { createHealthHandler, createNotificationRoutes } from './routes/notificationRoutes.js';
 import { createAuthMiddleware } from './middleware/authMiddleware.js';
 import { metricsMiddleware, getMetrics, getMetricsContentType } from './metrics.js';
 
@@ -31,6 +31,7 @@ export function createApp({ config, repository, getHealthStatus, authMiddlewareO
 
   // Prometheus metrics middleware
   app.use(metricsMiddleware);
+  app.get('/health', createHealthHandler(getHealthStatus));
 
   // Prometheus scrape endpoint
   app.get('/metrics', async (req, res) => {

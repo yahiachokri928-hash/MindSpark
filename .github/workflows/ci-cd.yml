@@ -1,0 +1,283 @@
+name: MindSpark CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-suite:
+    name: Test ${{ matrix.path }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - path: discovery-server
+            stack: maven
+          - path: config-server
+            stack: maven
+          - path: api-gateway
+            stack: maven
+          - path: backend
+            stack: maven
+          - path: ai-service
+            stack: maven
+          - path: subscription-service
+            stack: maven
+          - path: session-service
+            stack: maven
+          - path: media-service
+            stack: maven
+          - path: notification-service
+            stack: node
+            node-version: '24'
+          - path: frontend
+            stack: angular
+            node-version: '22'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        if: matrix.stack == 'maven'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: ${{ matrix.path }}/pom.xml
+
+      - name: Run Maven tests
+        if: matrix.stack == 'maven'
+        working-directory: ${{ matrix.path }}
+        run: mvn --batch-mode --no-transfer-progress test
+
+      - name: Set up Node ${{ matrix.node-version }}
+        if: matrix.stack == 'node' || matrix.stack == 'angular'
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ matrix.path }}/package-lock.json
+
+      - name: Install Node dependencies
+        if: matrix.stack == 'node' || matrix.stack == 'angular'
+        working-directory: ${{ matrix.path }}
+        run: npm ci
+
+      - name: Test notification service
+        if: matrix.stack == 'node'
+        working-directory: ${{ matrix.path }}
+        run: npm test
+
+      - name: Build Angular production bundle
+        if: matrix.stack == 'angular'
+        working-directory: ${{ matrix.path }}
+        run: npm run build -- --configuration production
+
+  build-and-push-images:
+    name: Build and push ${{ matrix.service }}
+    needs: test-suite
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - frontend
+          - api-gateway
+          - discovery-server
+          - config-server
+          - backend
+          - ai-service
+          - subscription-service
+          - session-service
+          - media-service
+          - notification-service
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve image name
+        id: image
+        env:
+          SERVICE_NAME: ${{ matrix.service }}
+        shell: bash
+        run: |
+          repository="${GITHUB_REPOSITORY,,}"
+          owner="${repository%%/*}"
+          repo="${repository#*/}"
+          echo "name=ghcr.io/${owner}/${repo}-${SERVICE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          file: ./${{ matrix.service }}/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:latest
+            ${{ steps.image.outputs.name }}:${{ github.sha }}
+
+  deploy:
+    name: Deploy through Cloudflare Quick Tunnel
+    needs: build-and-push-images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Create production environment file
+        shell: pwsh
+        env:
+          PROD_ENV: ${{ secrets.PROD_ENV }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PROD_ENV)) {
+            throw 'Add the multiline production environment as the PROD_ENV repository secret.'
+          }
+          [System.IO.File]::WriteAllText(
+            (Join-Path $PWD '.env'),
+            $env:PROD_ENV,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+      - name: Log in to GitHub Container Registry
+        shell: pwsh
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $env:GHCR_TOKEN | docker login ghcr.io --username $env:GITHUB_ACTOR --password-stdin
+          if ($LASTEXITCODE -ne 0) {
+            throw 'GHCR login failed.'
+          }
+
+      - name: Deploy and publish temporary HTTPS URL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $composeFile = 'docker-compose.prod.yml'
+
+          function Invoke-Compose {
+            param([string[]]$ComposeArgs)
+            & docker compose -f $composeFile --profile quick-tunnel @ComposeArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "docker compose $($ComposeArgs -join ' ') failed."
+            }
+          }
+
+          function Get-QuickTunnelUrl {
+            $logs = & docker compose -f $composeFile --profile quick-tunnel logs --no-color cloudflared 2>$null
+            $matches = [regex]::Matches(($logs -join "`n"), 'https://[a-z0-9-]+\.trycloudflare\.com')
+            if ($matches.Count -gt 0) {
+              return $matches[$matches.Count - 1].Value
+            }
+            return $null
+          }
+
+          $appServices = @(
+            'frontend', 'api-gateway', 'discovery-server', 'config-server', 'backend',
+            'ai-service', 'subscription-service', 'session-service', 'media-service',
+            'notification-service'
+          )
+
+          try {
+            $pullArgs = @('pull') + $appServices
+            Invoke-Compose -ComposeArgs $pullArgs
+
+            $containerIds = & docker compose -f $composeFile --profile quick-tunnel ps -q cloudflared 2>$null
+            $containerId = [string]($containerIds | Select-Object -First 1)
+            $isRunning = 'false'
+            if (-not [string]::IsNullOrWhiteSpace($containerId)) {
+              $isRunning = [string](& docker inspect --format '{{.State.Running}}' $containerId 2>$null)
+            }
+
+            $publicOrigin = $null
+            if ($isRunning.Trim() -eq 'true') {
+              $publicOrigin = Get-QuickTunnelUrl
+            }
+
+            if ([string]::IsNullOrWhiteSpace($publicOrigin)) {
+              Invoke-Compose -ComposeArgs @('up', '-d', '--no-deps', 'api-gateway')
+              Invoke-Compose -ComposeArgs @('up', '-d', '--no-deps', 'frontend', 'cloudflared')
+              for ($attempt = 0; $attempt -lt 60 -and [string]::IsNullOrWhiteSpace($publicOrigin); $attempt++) {
+                Start-Sleep -Seconds 3
+                $publicOrigin = Get-QuickTunnelUrl
+              }
+            }
+
+            if ([string]::IsNullOrWhiteSpace($publicOrigin)) {
+              throw 'Cloudflare Quick Tunnel did not provide a public URL.'
+            }
+
+            $envLines = @(Get-Content '.env')
+            $envLines = @($envLines | Where-Object {
+              $_ -notmatch '^\s*PUBLIC_ORIGIN\s*=' -and
+              $_ -notmatch '^\s*GHCR_IMAGE_PREFIX\s*='
+            })
+            $repositorySlug = $env:GITHUB_REPOSITORY.ToLowerInvariant()
+            $envLines += "GHCR_IMAGE_PREFIX=ghcr.io/$repositorySlug"
+            $envLines += "PUBLIC_ORIGIN=$publicOrigin"
+            [System.IO.File]::WriteAllLines(
+              (Join-Path $PWD '.env'),
+              [string[]]$envLines,
+              [System.Text.UTF8Encoding]::new($false)
+            )
+
+            Invoke-Compose -ComposeArgs @('up', '-d')
+
+            $keycloakReady = $false
+            for ($attempt = 0; $attempt -lt 60 -and -not $keycloakReady; $attempt++) {
+              & docker compose -f $composeFile --profile quick-tunnel exec -T keycloak curl -fsS http://localhost:9000/health/ready *> $null
+              $keycloakReady = $LASTEXITCODE -eq 0
+              if (-not $keycloakReady) {
+                Start-Sleep -Seconds 5
+              }
+            }
+            if (-not $keycloakReady) {
+              throw 'Keycloak did not become ready.'
+            }
+
+            & docker compose -f $composeFile --profile quick-tunnel exec -T -e "PUBLIC_ORIGIN=$publicOrigin" keycloak sh /tmp/update-keycloak-frontend-client.sh
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Updating Keycloak frontend redirect URLs failed.'
+            }
+
+            "### Temporary MindSpark URL`n$publicOrigin`n`nThis Cloudflare Quick Tunnel URL changes if the tunnel container stops." |
+              Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          finally {
+            Remove-Item '.env' -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:\PROD_ENV -ErrorAction SilentlyContinue
+            Remove-Item Env:\GHCR_TOKEN -ErrorAction SilentlyContinue
+          }
+
+      - name: Remove deployment credentials
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item '.env' -Force -ErrorAction SilentlyContinue
+          docker logout ghcr.io *> $null
