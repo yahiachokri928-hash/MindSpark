@@ -18,6 +18,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.sme.maintenance.entities.User;
@@ -109,6 +111,20 @@ public class VotePoolService {
         int hash = Objects.hash(poolId, userId);
         int index = Math.abs(hash % STRIPE_COUNT);
         return locks[index];
+    }
+
+    private void releaseLockAfterTransaction(ReentrantLock lock) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    lock.unlock();
+                }
+            });
+        } else {
+            lock.unlock();
+        }
     }
 
     private void tryPostgresAdvisoryLock(UUID poolId, Long userId) {
@@ -214,40 +230,38 @@ public class VotePoolService {
 
         ReentrantLock lock = getLock(poolId, caller.getId());
         lock.lock();
-        try {
-            tryPostgresAdvisoryLock(poolId, caller.getId());
+        releaseLockAfterTransaction(lock);
 
-            VotePool pool = votePoolRepository.findById(poolId)
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "VOTE_POOL_NOT_FOUND"));
+        tryPostgresAdvisoryLock(poolId, caller.getId());
 
-            if (pool.getStatus() != VotePoolStatus.OPEN) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "VOTE_POOL_CLOSED");
-            }
+        VotePool pool = votePoolRepository.findById(poolId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "VOTE_POOL_NOT_FOUND"));
 
-            if (!pool.getRoom().getId().equals(roomId)) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "POOL_ROOM_MISMATCH");
-            }
-
-            long used = votePoolVoteRepository.countByPoolIdAndUserId(poolId, caller.getId());
-            if (used >= pool.getVotesPerParticipant()) {
-                throw new VoteBudgetExceededException(0, pool.getVotesPerParticipant());
-            }
-
-            if (!pool.isAllowMultipleVotesPerIdea()) {
-                List<VotePoolVote> existing = votePoolVoteRepository.findByPoolIdAndUserIdAndIdeaId(poolId, caller.getId(), ideaId);
-                if (!existing.isEmpty()) {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT, "DUPLICATE_IDEA_VOTE");
-                }
-            }
-
-            VotePoolVote vote = new VotePoolVote(pool, idea, caller);
-            votePoolVoteRepository.save(vote);
-
-            broadcastVotePoolUpdated(roomId, pool);
-            return buildResponse(pool, caller);
-        } finally {
-            lock.unlock();
+        if (pool.getStatus() != VotePoolStatus.OPEN) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "VOTE_POOL_CLOSED");
         }
+
+        if (!pool.getRoom().getId().equals(roomId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "POOL_ROOM_MISMATCH");
+        }
+
+        long used = votePoolVoteRepository.countByPoolIdAndUserId(poolId, caller.getId());
+        if (used >= pool.getVotesPerParticipant()) {
+            throw new VoteBudgetExceededException(0, pool.getVotesPerParticipant());
+        }
+
+        if (!pool.isAllowMultipleVotesPerIdea()) {
+            List<VotePoolVote> existing = votePoolVoteRepository.findByPoolIdAndUserIdAndIdeaId(poolId, caller.getId(), ideaId);
+            if (!existing.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "DUPLICATE_IDEA_VOTE");
+            }
+        }
+
+        VotePoolVote vote = new VotePoolVote(pool, idea, caller);
+        votePoolVoteRepository.save(vote);
+
+        broadcastVotePoolUpdated(roomId, pool);
+        return buildResponse(pool, caller);
     }
 
     @Transactional
@@ -265,33 +279,30 @@ public class VotePoolService {
 
         ReentrantLock lock = getLock(poolId, caller.getId());
         lock.lock();
-        try {
-            tryPostgresAdvisoryLock(poolId, caller.getId());
+        releaseLockAfterTransaction(lock);
 
-            VotePool pool = votePoolRepository.findById(poolId)
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "VOTE_POOL_NOT_FOUND"));
+        tryPostgresAdvisoryLock(poolId, caller.getId());
 
-            if (pool.getStatus() != VotePoolStatus.OPEN) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "VOTE_POOL_CLOSED");
-            }
+        VotePool pool = votePoolRepository.findById(poolId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "VOTE_POOL_NOT_FOUND"));
 
-            if (!pool.getRoom().getId().equals(roomId)) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "POOL_ROOM_MISMATCH");
-            }
-
-            List<VotePoolVote> userVotesForIdea = votePoolVoteRepository.findByPoolIdAndUserIdAndIdeaId(poolId, caller.getId(), ideaId);
-            if (userVotesForIdea.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "VOTE_NOT_FOUND");
-            }
-
-            // Remove one vote
-            votePoolVoteRepository.delete(userVotesForIdea.get(0));
-
-            broadcastVotePoolUpdated(roomId, pool);
-            return buildResponse(pool, caller);
-        } finally {
-            lock.unlock();
+        if (pool.getStatus() != VotePoolStatus.OPEN) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "VOTE_POOL_CLOSED");
         }
+
+        if (!pool.getRoom().getId().equals(roomId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "POOL_ROOM_MISMATCH");
+        }
+
+        List<VotePoolVote> userVotesForIdea = votePoolVoteRepository.findByPoolIdAndUserIdAndIdeaId(poolId, caller.getId(), ideaId);
+        if (userVotesForIdea.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "VOTE_NOT_FOUND");
+        }
+
+        votePoolVoteRepository.delete(userVotesForIdea.get(0));
+
+        broadcastVotePoolUpdated(roomId, pool);
+        return buildResponse(pool, caller);
     }
 
     @Transactional
