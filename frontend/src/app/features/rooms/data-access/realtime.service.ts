@@ -205,7 +205,7 @@ export class RealtimeService implements OnDestroy {
       }
 
       const wsUrl = environment.wsUrl;
-      const url = `${wsUrl}/ws/rooms/${encodeURIComponent(this.currentRoomId)}?token=${encodeURIComponent(token)}`;
+      const url = `${wsUrl}/rooms/${encodeURIComponent(this.currentRoomId)}?token=${encodeURIComponent(token)}`;
 
       const socket = new WebSocket(url);
       this.socket = socket;

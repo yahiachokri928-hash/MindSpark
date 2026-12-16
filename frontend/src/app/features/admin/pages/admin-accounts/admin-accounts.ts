@@ -42,7 +42,7 @@ import { CreateAdminRequest } from '../../../../core/admin/admin.models';
             </p>
             <p>
               Please follow the quick setup steps in <code>docs/keycloak-admin-roles-setup.md</code> to enable this feature,
-              or create roles directly in the Keycloak admin console at <code>http://localhost:8180</code>.
+              or create roles directly in the Keycloak admin console at <code>/auth/admin</code>.
             </p>
           </div>
         </div>

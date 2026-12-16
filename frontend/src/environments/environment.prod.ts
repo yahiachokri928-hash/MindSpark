@@ -4,10 +4,10 @@ export const environment = {
     return `${window.location.origin}/auth`;
   },
   get apiUrl(): string {
-    return `${window.location.protocol}//${window.location.hostname}:8080`;
+    return `${window.location.origin}/api`;
   },
   get wsUrl(): string {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${window.location.host}`;
+    return `${proto}//${window.location.host}/ws`;
   },
 };

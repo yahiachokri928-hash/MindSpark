@@ -109,7 +109,7 @@ export class BillingService {
   startCheckout(planCode: string): Observable<CheckoutResponse> {
     this.loading.set(true);
     this.error.set(null);
-    const returnOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:4200';
+    const returnOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
     return this.http.post<CheckoutResponse>('/api/subscriptions/checkout', { planCode, returnOrigin }).pipe(
       catchError(err => {
