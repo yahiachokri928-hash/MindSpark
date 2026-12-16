@@ -277,7 +277,17 @@ jobs:
               [System.Text.UTF8Encoding]::new($false)
             )
 
-            Invoke-Compose -ComposeArgs @('up', '-d')
+            try {
+              Invoke-Compose -ComposeArgs @('up', '-d')
+            }
+            catch {
+              & docker compose -f $composeFile --profile quick-tunnel logs --no-color --tail 100 keycloak keycloak-db keycloak-realm-import
+              $keycloakContainer = & docker compose -f $composeFile --profile quick-tunnel ps -q keycloak
+              if (-not [string]::IsNullOrWhiteSpace([string]$keycloakContainer)) {
+                & docker inspect --format '{{json .State.Health}}' $keycloakContainer
+              }
+              throw
+            }
 
             $keycloakReady = $false
             for ($attempt = 0; $attempt -lt 60 -and -not $keycloakReady; $attempt++) {
