@@ -97,6 +97,13 @@ describe('Notification Service Tests', () => {
     assert.equal(res.body.eurekaRegistered, true);
   });
 
+  test('GET /health returns 200 with service details', async () => {
+    const res = await request(app).get('/health');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, 'UP');
+    assert.equal(res.body.service, 'notification-service');
+  });
+
   test('GET /api/notifications/openapi.json returns 200 and valid schema', async () => {
     const res = await request(app).get('/api/notifications/openapi.json');
     assert.equal(res.status, 200);

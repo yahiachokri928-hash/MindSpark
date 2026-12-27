@@ -1,11 +1,8 @@
 import { Router } from 'express';
 import { openApiSpec } from '../docs/openapi.js';
 
-export function createNotificationRoutes({ repository, authMiddleware, getHealthStatus }) {
-  const router = Router();
-
-  // Public Health endpoint
-  router.get('/health', (req, res) => {
+export function createHealthHandler(getHealthStatus) {
+  return (req, res) => {
     const health = getHealthStatus ? getHealthStatus() : {};
     res.json({
       status: 'UP',
@@ -14,7 +11,14 @@ export function createNotificationRoutes({ repository, authMiddleware, getHealth
       kafkaConnected: Boolean(health.kafkaConnected),
       eurekaRegistered: Boolean(health.eurekaRegistered)
     });
-  });
+  };
+}
+
+export function createNotificationRoutes({ repository, authMiddleware, getHealthStatus }) {
+  const router = Router();
+
+  // Public Health endpoint
+  router.get('/health', createHealthHandler(getHealthStatus));
 
   // Public OpenAPI spec JSON
   router.get('/openapi.json', (req, res) => {

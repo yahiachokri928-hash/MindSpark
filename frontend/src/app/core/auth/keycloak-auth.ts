@@ -1,12 +1,13 @@
 import { Injectable } from '@angular/core';
 import Keycloak from 'keycloak-js';
+import { environment } from '../../../environments/environment';
 
 @Injectable({
   providedIn: 'root'
 })
 export class KeycloakAuth {
   private readonly keycloak = new Keycloak({
-    url: `${window.location.protocol}//${window.location.hostname}:8180`,
+    url: environment.keycloakUrl,
     realm: 'mindspark',
     clientId: 'frontend'
   });
